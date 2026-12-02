@@ -155,7 +155,6 @@
       "SmartLight": "Luz Inteligente"
     }
   },
-
   "profile": {
     "title": "Perfil",
     "edit": "Editar perfil",
@@ -180,7 +179,6 @@
     "cancel": "Cancelar Edición",
     "saveSuccess": "Perfil actualizado correctamente",
     "saveError": "No se pudo actualizar el perfil. Inténtalo de nuevo.",
-
     "sceneNames": {
       "401": "Modo Cine",
       "405": "Ahorro de energía",
@@ -194,7 +192,6 @@
       "Sunrise": "Amanecer"
     }
   },
-
   "dashboard": {
     "title": "Dashboard IoBuilt",
     "loading": "Cargando datos del dashboard...",
@@ -240,11 +237,10 @@
       "charts": {
         "energy_hourly": "Consumo Energético por Hora (kWh)",
         "occupancy_monthly": "Tasa de Ocupación Mensual (%)",
-          "temperature_24h": "Historial de Temperatura (24h)",
-          "energy_weekly": "Consumo Energético Semanal"
+        "temperature_24h": "Historial de Temperatura (24h)",
+        "energy_weekly": "Consumo Energético Semanal"
       }
-    }
-    ,
+    },
     "chart_labels": {
       "consumption_kwh": "Consumo (kWh)",
       "occupancy_pct": "Ocupación (%)",
@@ -256,8 +252,7 @@
       "security": "Activar Seguridad",
       "climate": "Control Climático",
       "lighting": "Control de Iluminación"
-    }
-    ,
+    },
     "chart_loading": "Cargando gráfico..."
   },
   "clients": {
@@ -483,13 +478,41 @@
         "api": "Acceso a la API de telemetría"
       },
       "values": {
-        "devices": { "starter": "Hasta 50 dispositivos", "professional": "Hasta 200 dispositivos", "enterprise": "Ilimitados" },
-        "projects": { "starter": "Hasta 5 proyectos", "professional": "Hasta 15 proyectos", "enterprise": "Ilimitados" },
-        "administrators": { "starter": "1 administrador", "professional": "3 administradores", "enterprise": "Ilimitados" },
-        "reporting": { "starter": "Informes mensuales básicos", "professional": "Tiempo real y analítica avanzada", "enterprise": "Suite empresarial completa" },
-        "support": { "starter": "Soporte estándar por correo", "professional": "Prioritario 24/7 (chat y tickets)", "enterprise": "Ingeniero dedicado 24/7" },
-        "sla": { "starter": "Estándar", "professional": "99,5 % de disponibilidad garantizada", "enterprise": "99,9 % contractual" },
-        "api": { "starter": "No disponible", "professional": "API personalizada", "enterprise": "API completa y consultoría" }
+        "devices": {
+          "starter": "Hasta 50 dispositivos",
+          "professional": "Hasta 200 dispositivos",
+          "enterprise": "Ilimitados"
+        },
+        "projects": {
+          "starter": "Hasta 5 proyectos",
+          "professional": "Hasta 15 proyectos",
+          "enterprise": "Ilimitados"
+        },
+        "administrators": {
+          "starter": "1 administrador",
+          "professional": "3 administradores",
+          "enterprise": "Ilimitados"
+        },
+        "reporting": {
+          "starter": "Informes mensuales básicos",
+          "professional": "Tiempo real y analítica avanzada",
+          "enterprise": "Suite empresarial completa"
+        },
+        "support": {
+          "starter": "Soporte estándar por correo",
+          "professional": "Prioritario 24/7 (chat y tickets)",
+          "enterprise": "Ingeniero dedicado 24/7"
+        },
+        "sla": {
+          "starter": "Estándar",
+          "professional": "99,5 % de disponibilidad garantizada",
+          "enterprise": "99,9 % contractual"
+        },
+        "api": {
+          "starter": "No disponible",
+          "professional": "API personalizada",
+          "enterprise": "API completa y consultoría"
+        }
       }
     },
     "planCatalog": {
@@ -537,7 +560,9 @@
     "title": "Gestión de dispositivos",
     "loading": "Cargando dispositivos...",
     "refresh": "Actualizar",
-    "edit": { "title": "Editar Dispositivo" },
+    "edit": {
+      "title": "Editar Dispositivo"
+    },
     "fields": {
       "name": "Nombre",
       "type": "Tipo",
@@ -551,8 +576,13 @@
       "cancel": "Cancelar",
       "delete": "Eliminar"
     },
-    "add": { "title": "Agregar Dispositivo" },
-    "status": { "online": "Online", "offline": "Offline" },
+    "add": {
+      "title": "Agregar Dispositivo"
+    },
+    "status": {
+      "online": "Online",
+      "offline": "Offline"
+    },
     "telemetry": {
       "selectDevice": "Seleccionar Dispositivo",
       "energyChart": "Consumo de Energía (kWh) - Últimas 24h",
@@ -932,7 +962,7 @@
           "normal": "Normal"
         }
       },
-      "title": "Mi Panel de Unidad",
+      "title": "Mi unidad",
       "subtitle": "Vista general personal de tu hogar inteligente",
       "stats": {
         "myUnits": "Mis Unidades",
@@ -948,7 +978,11 @@
         "waterUsage": "Consumo de Agua (Esta Semana)",
         "dailyEnergyLabel": "Energía Diaria (kWh)",
         "temperatureLabel": "Temperatura (°C)",
-        "waterLabel": "Consumo de Agua (L)"
+        "waterLabel": "Consumo de Agua (L)",
+        "climate": "Temperatura y humedad",
+        "climateSub": "Temperatura guardada por la API · humedad de esta sesión",
+        "energy": "Consumo por dispositivo",
+        "energySub": "Wh por intervalo, calculado por el ESP32 según sus relés"
       },
       "sections": {
         "deviceHealth": "Estado de Salud de Dispositivos",
@@ -963,8 +997,54 @@
         "temperature": "No hay datos de temperatura disponibles",
         "waterUsage": "No hay datos de consumo de agua disponibles",
         "deviceHealth": "No hay datos de salud de dispositivos disponibles",
-        "units": "No hay unidades disponibles"
-      }
+        "units": "No hay unidades disponibles",
+        "trend": "Sin lecturas en este rango. Conecta el ESP32."
+      },
+      "unitLine": "{project} · Piso {floor} · Depto {room}",
+      "trends": "Tendencias",
+      "devicesSub": "Estado de cada equipo según su última lectura",
+      "range": {
+        "15m": "15 min",
+        "1h": "1 hora"
+      },
+      "kpi": {
+        "power": "Potencia ahora",
+        "powerHint": "Según los relés",
+        "energy": "Energía · últimos {range}",
+        "monthly": "Proyección mensual",
+        "monthlyHint": "{kwh} kWh/mes · estimado",
+        "comfort": "Confort",
+        "alerts": "Alertas activas",
+        "alertsHint": "Alarma o equipos sin señal",
+        "alarmActive": "¡Alarma de temperatura!",
+        "noReadings": "Sin lecturas aún",
+        "comfortHint": "Ideal 19–26 °C"
+      },
+      "comfort": {
+        "ok": "Confortable",
+        "hot": "Caluroso",
+        "cold": "Frío",
+        "humid": "Húmedo",
+        "dry": "Seco"
+      },
+      "feed": {
+        "title": "Actividad reciente",
+        "subtitle": "Lo que hizo el ESP32 mientras esta página está abierta",
+        "empty": "Sin eventos todavía. Pasa la mano por el PIR o cambia algo desde Dispositivos.",
+        "events": {
+          "online": "ESP32 conectado",
+          "offline": "ESP32 dejó de reportar",
+          "motion": "Movimiento detectado",
+          "lightOn": "Luz del pasillo encendida",
+          "lightOff": "Luz del pasillo apagada",
+          "climateOn": "Clima encendido",
+          "climateOff": "Clima apagado",
+          "alarmOn": "Alarma activada",
+          "alarmOff": "Alarma desactivada",
+          "blind": "Persiana al {percent} %"
+        }
+      },
+      "devicesTitle": "Dispositivos"
     }
   }
 }

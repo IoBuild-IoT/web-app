@@ -155,7 +155,6 @@
       "SmartLight": "Smart Light"
     }
   },
-
   "profile": {
     "title": "Profile",
     "edit": "Edit Profile",
@@ -180,7 +179,6 @@
     "cancel": "Cancel editing",
     "saveSuccess": "Profile updated successfully.",
     "saveError": "Could not update the profile. Please try again.",
-
     "sceneNames": {
       "401": "Cinema mode",
       "405": "Energy Saving Mode",
@@ -194,7 +192,6 @@
       "Amanecer": "Sunrise"
     }
   },
-
   "dashboard": {
     "title": "IoBuilt Dashboard",
     "loading": "Loading dashboard data...",
@@ -243,8 +240,7 @@
         "temperature_24h": "Temperature History (24h)",
         "energy_weekly": "Weekly Energy Consumption"
       }
-    }
-    ,
+    },
     "chart_labels": {
       "consumption_kwh": "Consumption (kWh)",
       "occupancy_pct": "Occupancy (%)",
@@ -256,8 +252,7 @@
       "security": "Activate Security",
       "climate": "Climate Control",
       "lighting": "Lighting Control"
-    }
-    ,
+    },
     "chart_loading": "Loading chart..."
   },
   "clients": {
@@ -483,13 +478,41 @@
         "api": "Telemetry API access"
       },
       "values": {
-        "devices": { "starter": "Up to 50 devices", "professional": "Up to 200 devices", "enterprise": "Unlimited" },
-        "projects": { "starter": "Up to 5 projects", "professional": "Up to 15 projects", "enterprise": "Unlimited" },
-        "administrators": { "starter": "1 administrator", "professional": "3 administrators", "enterprise": "Unlimited" },
-        "reporting": { "starter": "Basic monthly reports", "professional": "Real-time and advanced analytics", "enterprise": "Full enterprise suite" },
-        "support": { "starter": "Standard email support", "professional": "24/7 priority (chat and tickets)", "enterprise": "Dedicated 24/7 engineer" },
-        "sla": { "starter": "Standard", "professional": "99.5% uptime guaranteed", "enterprise": "99.9% contractual" },
-        "api": { "starter": "Not available", "professional": "Custom API", "enterprise": "Full API and consulting" }
+        "devices": {
+          "starter": "Up to 50 devices",
+          "professional": "Up to 200 devices",
+          "enterprise": "Unlimited"
+        },
+        "projects": {
+          "starter": "Up to 5 projects",
+          "professional": "Up to 15 projects",
+          "enterprise": "Unlimited"
+        },
+        "administrators": {
+          "starter": "1 administrator",
+          "professional": "3 administrators",
+          "enterprise": "Unlimited"
+        },
+        "reporting": {
+          "starter": "Basic monthly reports",
+          "professional": "Real-time and advanced analytics",
+          "enterprise": "Full enterprise suite"
+        },
+        "support": {
+          "starter": "Standard email support",
+          "professional": "24/7 priority (chat and tickets)",
+          "enterprise": "Dedicated 24/7 engineer"
+        },
+        "sla": {
+          "starter": "Standard",
+          "professional": "99.5% uptime guaranteed",
+          "enterprise": "99.9% contractual"
+        },
+        "api": {
+          "starter": "Not available",
+          "professional": "Custom API",
+          "enterprise": "Full API and consulting"
+        }
       }
     },
     "planCatalog": {
@@ -546,7 +569,9 @@
       "actions": "Actions",
       "empty": "No devices available"
     },
-    "edit": { "title": "Edit Device" },
+    "edit": {
+      "title": "Edit Device"
+    },
     "fields": {
       "name": "Name",
       "type": "Type",
@@ -560,7 +585,9 @@
       "cancel": "Cancel",
       "delete": "Delete"
     },
-    "add": { "title": "Add Device" },
+    "add": {
+      "title": "Add Device"
+    },
     "messages": {
       "createSuccess": "Device created successfully",
       "createError": "Failed to create device",
@@ -571,7 +598,10 @@
       "deleteConfirmTitle": "Delete Device",
       "deleteConfirmMessage": "Are you sure you want to delete '{name}'?"
     },
-    "status": { "online": "Online", "offline": "Offline" },
+    "status": {
+      "online": "Online",
+      "offline": "Offline"
+    },
     "telemetry": {
       "selectDevice": "Select Device",
       "energyChart": "Energy Consumption (kWh) - Last 24h",
@@ -934,7 +964,7 @@
           "normal": "Normal"
         }
       },
-      "title": "My Unit Dashboard",
+      "title": "My unit",
       "subtitle": "Personal overview of your smart home",
       "stats": {
         "myUnits": "My Units",
@@ -950,7 +980,11 @@
         "waterUsage": "Water Usage (This Week)",
         "dailyEnergyLabel": "Daily Energy (kWh)",
         "temperatureLabel": "Temperature (°C)",
-        "waterLabel": "Water Usage (L)"
+        "waterLabel": "Water Usage (L)",
+        "climate": "Temperature & humidity",
+        "climateSub": "Temperature stored by the API · humidity from this session",
+        "energy": "Consumption per device",
+        "energySub": "Wh per interval, computed by the ESP32 from its relays"
       },
       "sections": {
         "deviceHealth": "Device Health Status",
@@ -965,8 +999,54 @@
         "temperature": "No temperature data available",
         "waterUsage": "No water usage data available",
         "deviceHealth": "No device health data available",
-        "units": "No units available"
-      }
+        "units": "No units available",
+        "trend": "No readings in this range. Connect the ESP32."
+      },
+      "unitLine": "{project} · Floor {floor} · Apt {room}",
+      "trends": "Trends",
+      "devicesSub": "Each device status from its latest reading",
+      "range": {
+        "15m": "15 min",
+        "1h": "1 hour"
+      },
+      "kpi": {
+        "power": "Power now",
+        "powerHint": "From the relay states",
+        "energy": "Energy · last {range}",
+        "monthly": "Monthly projection",
+        "monthlyHint": "{kwh} kWh/month · estimate",
+        "comfort": "Comfort",
+        "alerts": "Active alerts",
+        "alertsHint": "Alarm or silent devices",
+        "alarmActive": "Temperature alarm!",
+        "noReadings": "No readings yet",
+        "comfortHint": "Ideal 19–26 °C"
+      },
+      "comfort": {
+        "ok": "Comfortable",
+        "hot": "Hot",
+        "cold": "Cold",
+        "humid": "Humid",
+        "dry": "Dry"
+      },
+      "feed": {
+        "title": "Recent activity",
+        "subtitle": "What the ESP32 did while this page is open",
+        "empty": "No events yet. Wave at the PIR or change something in Devices.",
+        "events": {
+          "online": "ESP32 connected",
+          "offline": "ESP32 stopped reporting",
+          "motion": "Motion detected",
+          "lightOn": "Hallway light on",
+          "lightOff": "Hallway light off",
+          "climateOn": "Climate on",
+          "climateOff": "Climate off",
+          "alarmOn": "Alarm triggered",
+          "alarmOff": "Alarm cleared",
+          "blind": "Blind at {percent} %"
+        }
+      },
+      "devicesTitle": "Devices"
     }
   }
 }

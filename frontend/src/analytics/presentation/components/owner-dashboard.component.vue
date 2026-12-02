@@ -1,851 +1,395 @@
+<script>
+// Session memory shared across visits to the dashboard (module scope survives unmounts):
+// the activity feed and the humidity samples are built from live readings while the page polls.
+// ponytail: session-only; persist via an Influx history endpoint if they must survive a reload.
+import { ref as moduleRef } from 'vue';
+const feed = moduleRef([]);
+const humiditySamples = moduleRef([]);
+const FEED_MAX = 30;
+const HUMIDITY_MAX = 1500; // ~75 min of 3 s polls
+</script>
+
 <script setup>
-import { computed, ref, watch, onMounted, onActivated } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Line, Bar } from 'vue-chartjs';
-import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement, BarElement, Title, Tooltip, Legend, Filler } from 'chart.js';
-import StatCard from './stat-card.component.vue';
-import UnitCard from './unit-card.component.vue';
-import LiveEnergyChart from './live-energy-chart.component.vue';
-import NodeReadings from '../../../devices/presentation/components/node-readings.vue';
+import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement, BarElement, Tooltip, Legend, Filler } from 'chart.js';
 import LivePanel from './live-panel.component.vue';
 import HardwareLinkBanner from '../../../devices/presentation/components/hardware-link-banner.vue';
 import { useHardwareLinkStore } from '../../../devices/application/hardware-link.store.js';
 import { isDeviceUp, summarizeLive } from '../../application/live-summary.js';
+import { powerNowW, comfortOf, bucketKeys, bucketize, averageAt, sumAt, energyStats, diffEvents } from '../../application/unit-insights.js';
+import { formatSeen } from '../../../devices/application/control-layout.js';
+import { AnalyticsApi } from '../../infrastructure/analytics-api.js';
 import { useAutoRefresh } from '../../../shared/application/auto-refresh.js';
-import { useAnalyticsStore } from '../../application/analytics.store.js';
-import { useIamStore } from '../../../iam/application/iam.store.js';
-import { ANALYTICS_DEFAULT_MINUTES, DASHBOARD_REFRESH_MS } from '../../../shared/infrastructure/constants.js';
+import { DASHBOARD_REFRESH_MS } from '../../../shared/infrastructure/constants.js';
 
-ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, Title, Tooltip, Legend, Filler);
+ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, Tooltip, Legend, Filler);
 
-const { t } = useI18n();
-
-const props = defineProps({
-  dashboard: {
-    type: Object,
-    required: true
-  }
-});
-
-const analyticsStore = useAnalyticsStore();
-const iamStore = useIamStore();
-
-const userId = computed(() => iamStore.currentUser?.id ?? null);
-const liveMinutes = ref(ANALYTICS_DEFAULT_MINUTES);
-
-const timeRange = ref('24h');
-const timeRangeOptions = [
-  { label: t('devices.telemetry.lastHour'), value: '1h' },
-  { label: t('devices.telemetry.last24h'), value: '24h' }
-];
-
-// BUG 1 fix: source selector exclusively from the owner-scoped dashboard payload.
-// Do NOT use analyticsStore.devices (all-tenant list — builder dashboard dependency).
-const deviceOptions = computed(() =>
-  (props.dashboard?.deviceHealthStatus ?? []).map(d => ({ name: d.deviceName, id: d.deviceId }))
-);
-
-const selectedDevice = computed({
-  get: () => analyticsStore.selectedDeviceId,
-  set: (val) => {
-    analyticsStore.selectDevice(typeof val === 'object' ? val?.id : val);
-  }
-});
-
-const energyChartData = computed(() => {
-  if (!analyticsStore.deviceEnergyReadings?.length) return null;
-
-  const isHourly = timeRange.value === '24h';
-  const bucketMs = isHourly ? 60 * 60 * 1000 : 5 * 60 * 1000;
-  const bucketMap = new Map();
-
-  analyticsStore.deviceEnergyReadings.forEach(r => {
-    const ts = new Date(r.timestamp).getTime();
-    const bucket = Math.floor(ts / bucketMs) * bucketMs;
-    const existing = bucketMap.get(bucket) || { sum: 0, count: 0, tempSum: 0, tempCount: 0 };
-    existing.sum += r.energyKwh;
-    existing.count++;
-    if (r.temperatureC > 0) { existing.tempSum += r.temperatureC; existing.tempCount++; }
-    bucketMap.set(bucket, existing);
-  });
-
-  const sortedBuckets = [...bucketMap.keys()].sort();
-  const hasTemperature = sortedBuckets.some(b => bucketMap.get(b).tempCount > 0);
-
-  const datasets = [{
-    label: t('devices.telemetry.energyChart'),
-    data: sortedBuckets.map(b => {
-      const { sum, count } = bucketMap.get(b);
-      return count > 0 ? parseFloat((sum / count).toFixed(2)) : 0;
-    }),
-    borderColor: '#8B5CF6',
-    backgroundColor: 'rgba(139, 92, 246, 0.1)',
-    fill: true,
-    tension: 0.4,
-    yAxisID: 'y'
-  }];
-  // Real temperature measured by the device, on its own axis.
-  if (hasTemperature) {
-    datasets.push({
-      label: `${t('devices.telemetry.temperature')} (°C)`,
-      data: sortedBuckets.map(b => {
-        const { tempSum, tempCount } = bucketMap.get(b);
-        return tempCount > 0 ? parseFloat((tempSum / tempCount).toFixed(1)) : null;
-      }),
-      borderColor: '#F59E0B',
-      backgroundColor: 'rgba(245, 158, 11, 0.1)',
-      fill: false,
-      tension: 0.4,
-      spanGaps: true,
-      yAxisID: 'y1'
-    });
-  }
-
-  return {
-    labels: sortedBuckets.map(b =>
-      new Date(b).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
-    ),
-    datasets
-  };
-});
-
-const telemetryChartOptions = {
-  responsive: true,
-  maintainAspectRatio: false,
-  plugins: {
-    legend: {
-      display: true,
-      position: 'bottom'
-    }
-  },
-  scales: {
-    y: {
-      beginAtZero: true,
-      title: {
-        display: true,
-        text: 'kWh'
-      }
-    },
-    y1: {
-      display: 'auto',
-      position: 'right',
-      grid: { drawOnChartArea: false },
-      title: { display: true, text: '°C' }
-    }
-  }
-};
-
-const getStatusSeverity = (status) => {
-  const s = String(status ?? '').trim().toLowerCase();
-  if (s === 'online' || s === 'active') return 'success';
-  if (s === 'idle' || s === 'standby') return 'warn';
-  if (status) return 'danger';
-  return 'info'; // unknown / empty
-};
-
-const getStatusLabel = (status) => {
-  const s = String(status ?? '').trim().toLowerCase();
-  if (s === 'online' || s === 'active') return t('devices.status.online');
-  if (s === 'idle' || s === 'standby') return 'Standby';
-  if (status) return t('devices.status.offline');
-  return t('devices.telemetry.unknown');
-};
-
-const formatLastSeen = (lastSeen) => {
-  if (!lastSeen) return '—';
-  return new Date(lastSeen).toLocaleString();
-};
-
-const formatDesiredValue = (val) => {
-  if (val === null || val === undefined) return '—';
-  if (typeof val === 'boolean') return val ? 'On' : 'Off';
-  if (typeof val === 'number') return val;
-  const s = String(val);
-  if (s.toLowerCase() === 'true') return 'On';
-  if (s.toLowerCase() === 'false') return 'Off';
-  return s;
-};
-
-// Fetch telemetry when device or time range changes
-const fetchTelemetry = async (deviceId) => {
-  if (!deviceId) {
-    analyticsStore.deviceEnergyReadings = [];
-    analyticsStore.deviceStatus = null;
-    return;
-  }
-  const now = new Date();
-  const ms = timeRange.value === '1h' ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
-  const from = new Date(now.getTime() - ms);
-  try {
-    await Promise.all([
-      analyticsStore.fetchDeviceEnergy(deviceId, from.toISOString(), now.toISOString()),
-      analyticsStore.fetchDeviceStatus(deviceId)
-    ]);
-  } catch (error) {
-    console.error('Error loading telemetry:', error);
-  }
-};
-
-watch(() => analyticsStore.selectedDeviceId, async (newId) => {
-  await fetchTelemetry(newId);
-});
-
-// ---- Live data: real readings of every owner device, refreshed every few seconds --------
-const refreshSeconds = DASHBOARD_REFRESH_MS / 1000;
+const props = defineProps({ dashboard: { type: Object, required: true } });
+const { t, locale } = useI18n();
+const api = new AnalyticsApi();
 const link = useHardwareLinkStore();
-const nowTick = computed(() => link.checkedAt);
-const deviceIds = computed(() => (props.dashboard?.deviceHealthStatus ?? []).map((d) => d.deviceId));
-const liveSummary = computed(() => summarizeLive(props.dashboard?.deviceHealthStatus ?? [], link.readings));
-const isConnected = (id) => isDeviceUp(link.readings[id]);
 
-// The banner owns the live-status polling; here only the selected device's chart follows it.
-useAutoRefresh(
-  () => (link.connected && analyticsStore.selectedDeviceId ? fetchTelemetry(analyticsStore.selectedDeviceId) : null),
-  DASHBOARD_REFRESH_MS,
-);
+// ---- Devices and live state ----------------------------------------------------------
+const devices = computed(() => props.dashboard?.deviceHealthStatus ?? []);
+const deviceIds = computed(() => devices.value.map((d) => d.deviceId));
+const live = computed(() => summarizeLive(devices.value, link.readings));
+const refreshSeconds = DASHBOARD_REFRESH_MS / 1000;
+const unit = computed(() => props.dashboard?.myUnitsDetails?.[0] ?? null);
 
-// Cards that used placeholders now use the real readings once they have arrived.
-const onlineNow = computed(() => (liveSummary.value.ready ? liveSummary.value.online : props.dashboard.onlineDevices));
-const alertsNow = computed(() => (liveSummary.value.ready ? liveSummary.value.alerts : props.dashboard.alertsCount));
+const TYPE_ICON = { SmartLight: 'pi-lightbulb', AirConditioner: 'pi-sun', EdgeNode: 'pi-microchip' };
+const TYPE_COLOR = { SmartLight: '#F59E0B', AirConditioner: '#3B82F6', EdgeNode: '#8B5CF6' };
 
-watch(timeRange, () => {
-  if (analyticsStore.selectedDeviceId) {
-    fetchTelemetry(analyticsStore.selectedDeviceId);
-  }
+// ---- KPIs -----------------------------------------------------------------------------
+const power = computed(() => powerNowW(live.value));
+const comfort = computed(() => comfortOf(live.value.temperature, live.value.humidity));
+const alerts = computed(() => (live.value.ready ? live.value.alerts : null));
+
+// ---- Stored telemetry (real readings saved by the API) ---------------------------------
+const RANGES = { '15m': { ms: 15 * 60_000, bucket: 60_000 }, '1h': { ms: 60 * 60_000, bucket: 5 * 60_000 } };
+const range = ref('15m');
+const rangeOptions = computed(() => [
+  { label: t('analytics.owner.range.15m'), value: '15m' },
+  { label: t('analytics.owner.range.1h'), value: '1h' },
+]);
+const history = ref({});     // deviceId -> [{timestamp, energyKwh, temperatureC}]
+const historyTo = ref(Date.now());
+const historyLoaded = ref(false);
+
+async function loadHistory() {
+  if (!deviceIds.value.length) return;
+  const to = Date.now();
+  const from = to - RANGES[range.value].ms;
+  const pairs = await Promise.all(deviceIds.value.map(async (id) => {
+    try { return [id, await api.getDeviceEnergy(id, new Date(from).toISOString(), new Date(to).toISOString())]; } catch { return [id, []]; }
+  }));
+  history.value = Object.fromEntries(pairs);
+  historyTo.value = to;
+  historyLoaded.value = true;
+}
+watch([range, deviceIds], loadHistory, { immediate: true });
+// History moves slower than the live tiles: refresh it every 15 s, only while the ESP32 reports.
+useAutoRefresh(() => (link.connected ? loadHistory() : null), 15_000);
+
+const stats = computed(() => energyStats(history.value));
+
+const axis = computed(() => {
+  const { ms, bucket } = RANGES[range.value];
+  const end = Math.max(historyTo.value, link.checkedAt);
+  const keys = bucketKeys(end - ms, end, bucket);
+  const fmt = new Intl.DateTimeFormat(locale.value, { hour: '2-digit', minute: '2-digit' });
+  return { bucket, keys, labels: keys.map((k) => fmt.format(k)) };
+});
+const points = (rows, field) => (rows ?? []).map((r) => ({ at: Date.parse(r.timestamp), value: Number(r[field]) }));
+
+// The node measures the room; fall back to any device that reports a temperature.
+const climateSource = computed(() => {
+  const node = devices.value.find((d) => d.type === 'EdgeNode');
+  return history.value[node?.deviceId] ?? Object.values(history.value).find((rows) => rows?.some((r) => r.temperatureC > 0)) ?? [];
 });
 
-// Auto-select first owned device when owner-scoped options change.
-// Clears selection (null) when owner has no devices — prevents cross-tenant telemetry calls.
-watch(() => deviceOptions.value, (opts) => {
-  const ids = opts.map(o => o.id);
-  if (!ids.includes(analyticsStore.selectedDeviceId)) {
-    analyticsStore.selectDevice(opts[0]?.id ?? null);
-  }
-}, { immediate: true });
-
-// Re-fetch device status every time this component mounts (navigation back from Device Management).
-// The selectedDeviceId watcher doesn't fire if the id didn't change, so we need this guard.
-const refetchStatusOnMount = () => {
-  if (analyticsStore.selectedDeviceId) {
-    fetchTelemetry(analyticsStore.selectedDeviceId);
-  }
+// ---- Chart styling: quiet axes, one highlighted "now" point, real ranges ------------------
+const TEMP = '#EA580C';
+const HUM = '#0EA5E9';
+const lastIndex = (data) => data.reduce((last, v, i) => (v == null ? last : i), -1);
+const nowDot = (data) => data.map((_, i) => (i === lastIndex(data) ? 3.5 : 0));
+const fade = (rgb) => ({ chart }) => {
+  const area = chart.chartArea;
+  if (!area) return 'transparent';
+  const gradient = chart.ctx.createLinearGradient(0, area.top, 0, area.bottom);
+  gradient.addColorStop(0, `rgba(${rgb}, 0.16)`);
+  gradient.addColorStop(1, `rgba(${rgb}, 0)`);
+  return gradient;
 };
-onMounted(refetchStatusOnMount);
-onActivated(refetchStatusOnMount);
 
-// Energy consumption chart (last 30 days)
-const energyConsumptionChartData = computed(() => {
-  if (!props.dashboard?.dailyEnergyConsumption?.length) return null;
-  
-  const data = props.dashboard.dailyEnergyConsumption.slice(-30);
+const climateChart = computed(() => {
+  const { bucket, keys, labels } = axis.value;
+  const temps = bucketize(points(climateSource.value, 'temperatureC').filter((p) => p.value > 0), bucket);
+  const hums = bucketize(humiditySamples.value, bucket);
+  if (!temps.size && !hums.size) return null;
+  const tempData = keys.map((k) => round(averageAt(temps, k), 1));
+  const datasets = [
+    { label: t('analytics.owner.live.tiles.temperature'), data: tempData, borderColor: TEMP, backgroundColor: fade('234, 88, 12'), borderWidth: 2, fill: true, cubicInterpolationMode: 'monotone', spanGaps: true, pointRadius: nowDot(tempData), pointBackgroundColor: TEMP, pointBorderColor: '#fff', pointBorderWidth: 2, pointHoverRadius: 4, yAxisID: 'y' },
+  ];
+  // Humidity only exists for this session; no empty axis until it has data.
+  if (hums.size) {
+    const humData = keys.map((k) => round(averageAt(hums, k), 0));
+    datasets.push({ label: t('analytics.owner.live.tiles.humidity'), data: humData, borderColor: HUM, borderWidth: 1.5, fill: false, cubicInterpolationMode: 'monotone', spanGaps: true, pointRadius: nowDot(humData), pointBackgroundColor: HUM, pointBorderColor: '#fff', pointBorderWidth: 2, pointHoverRadius: 4, yAxisID: 'y1' });
+  }
+  return { labels, datasets };
+});
+
+// Loads only: the node itself is a constant 0.5 W and would just add noise to every bar.
+const LOADS = ['AirConditioner', 'SmartLight'];
+const energySeries = computed(() => {
+  const { bucket, keys } = axis.value;
+  return devices.value
+    .filter((d) => LOADS.includes(d.type))
+    .map((d) => {
+      const map = bucketize(points(history.value[d.deviceId], 'energyKwh'), bucket);
+      const data = keys.map((k) => round(sumAt(map, k) * 1000, 3));
+      return { name: shortName(d.deviceName), color: TYPE_COLOR[d.type], data, total: data.reduce((a, v) => a + (v ?? 0), 0) };
+    });
+});
+const energyChart = computed(() => {
+  const series = energySeries.value.filter((s) => s.total > 0);
+  if (!series.length) return null;
   return {
-    labels: data.map(point => new Date(point.timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })),
-    datasets: [{
-      label: t('analytics.owner.charts.dailyEnergyLabel'),
-      data: data.map(point => point.value),
-      borderColor: '#8B5CF6',
-      backgroundColor: 'rgba(139, 92, 246, 0.1)',
-      fill: true,
-      tension: 0.4
-    }]
+    labels: axis.value.labels,
+    datasets: series.map((s) => ({ label: s.name, data: s.data, backgroundColor: s.color, borderRadius: 3, borderSkipped: false, barPercentage: 0.7, categoryPercentage: 0.9, stack: 'wh' })),
   };
 });
 
-// Temperature comfort chart (last 7 days)
-const temperatureComfortChartData = computed(() => {
-  if (!props.dashboard?.temperatureHistory?.length) return null;
-  
-  const data = props.dashboard.temperatureHistory.slice(-7);
+const tick = { color: '#9CA3AF', font: { size: 11 } };
+const grid = { color: '#F1F5F9', drawTicks: false };
+const tooltip = { backgroundColor: '#111827', padding: 10, cornerRadius: 8, boxWidth: 8, boxHeight: 8, boxPadding: 4, usePointStyle: true, titleFont: { size: 12, weight: '500' }, bodyFont: { size: 12 } };
+const baseOptions = { responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { display: false }, tooltip } };
+const xAxis = (limit) => ({ grid: { display: false }, border: { display: false }, ticks: { ...tick, maxTicksLimit: limit, maxRotation: 0, padding: 8 } });
+
+const climateOptions = computed(() => {
+  const temps = (climateChart.value?.datasets[0]?.data ?? []).filter((v) => v != null);
+  // Never zoom below a 2 °C window: 0.1 °C of sensor noise must not look like a heat wave.
+  const lo = temps.length ? Math.min(...temps) : 20;
+  const hi = temps.length ? Math.max(...temps) : 30;
+  const mid = (lo + hi) / 2;
+  const half = Math.max(1, (hi - lo) / 2 + 0.5);
   return {
-    labels: data.map(point => new Date(point.timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })),
-    datasets: [{
-      label: t('analytics.owner.charts.temperatureLabel'),
-      data: data.map(point => point.value),
-      borderColor: '#F59E0B',
-      backgroundColor: 'rgba(245, 158, 11, 0.2)',
-      fill: true,
-      tension: 0.4
-    }]
+    ...baseOptions,
+    plugins: { ...baseOptions.plugins, tooltip: { ...tooltip, callbacks: { label: (c) => ` ${c.dataset.label}: ${c.parsed.y}${c.dataset.yAxisID === 'y' ? ' °C' : ' %'}` } } },
+    scales: {
+      x: xAxis(6),
+      y: { min: Math.floor(mid - half), max: Math.ceil(mid + half), grid, border: { display: false }, ticks: { ...tick, maxTicksLimit: 5, padding: 8, callback: (v) => `${v}°` } },
+      y1: { display: (climateChart.value?.datasets.length ?? 0) > 1, position: 'right', min: 0, max: 100, grid: { display: false }, border: { display: false }, ticks: { ...tick, color: HUM, stepSize: 25, padding: 8, callback: (v) => `${v}%` } },
+    },
   };
 });
-
-// Water usage chart (last 7 days)
-const waterUsageChartData = computed(() => {
-  if (!props.dashboard?.waterUsageWeekly?.length) return null;
-  
-  return {
-    labels: props.dashboard.waterUsageWeekly.map(point => 
-      new Date(point.timestamp).toLocaleDateString('en-US', { weekday: 'short' })
-    ),
-    datasets: [{
-      label: t('analytics.owner.charts.waterLabel'),
-      data: props.dashboard.waterUsageWeekly.map(point => point.value),
-      backgroundColor: '#06B6D4',
-      borderRadius: 6
-    }]
-  };
-});
-
-const chartOptions = {
-  responsive: true,
-  maintainAspectRatio: false,
-  plugins: {
-    legend: {
-      display: true,
-      position: 'bottom'
-    }
-  },
+const energyOptions = {
+  ...baseOptions,
+  plugins: { ...baseOptions.plugins, tooltip: { ...tooltip, callbacks: { label: (c) => ` ${c.dataset.label}: ${c.parsed.y} Wh` } } },
   scales: {
-    y: {
-      beginAtZero: true
-    }
-  }
+    x: { ...xAxis(4), stacked: true },
+    y: { stacked: true, beginAtZero: true, grid, border: { display: false }, ticks: { ...tick, maxTicksLimit: 4, padding: 8, callback: (v) => (v >= 1 ? `${Math.round(v)} Wh` : `${v.toFixed(2)}`) } },
+  },
 };
 
+// ---- Activity feed + humidity samples from the live polling ------------------------------
+watch(live, (next, prev) => {
+  if (next.ready && next.humidity != null && link.connected) {
+    humiditySamples.value = [...humiditySamples.value, { at: link.checkedAt, value: next.humidity }].slice(-HUMIDITY_MAX);
+  }
+  const events = diffEvents(prev, next).map((e) => ({ ...e, at: Date.now(), id: `${Date.now()}-${e.key}` }));
+  if (events.length) feed.value = [...events.reverse(), ...feed.value].slice(0, FEED_MAX);
+});
+
+const FEED_STYLE = {
+  online: ['pi-wifi', 'ok'], offline: ['pi-ban', 'alert'], motion: ['pi-eye', 'violet'],
+  lightOn: ['pi-lightbulb', 'amber'], lightOff: ['pi-lightbulb', 'idle'],
+  climateOn: ['pi-sun', 'info'], climateOff: ['pi-sun', 'idle'],
+  alarmOn: ['pi-bell', 'alert'], alarmOff: ['pi-check-circle', 'ok'], blind: ['pi-arrows-v', 'teal'],
+};
+const timeFmt = computed(() => new Intl.DateTimeFormat(locale.value, { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+
+// ---- Device list -------------------------------------------------------------------------
+const seenLabel = (id) => {
+  const value = formatSeen(link.readings[id]?.lastSeen, link.checkedAt);
+  return value ? t(`devices.board.seen.${value.unit}`, { n: value.amount }) : '—';
+};
+
+// "Air Conditioner - Unit 101" -> "Air Conditioner": the unit is already in the page header.
+const shortName = (name) => String(name ?? '').replace(/\s*-\s*Unit\s+\S+$/i, '');
+
+function round(value, digits) {
+  return value == null ? null : Number(value.toFixed(digits));
+}
 </script>
 
 <template>
   <div class="owner-dashboard">
-    <div class="dashboard-header">
-      <h2 class="dashboard-title">{{ $t('analytics.owner.title') }}</h2>
-      <p class="dashboard-subtitle">{{ $t('analytics.owner.subtitle') }}</p>
-    </div>
-    
-    <!-- Live status: real readings of the owner's devices, refreshed automatically -->
+    <header class="od-head">
+      <div>
+        <h2 class="od-title">{{ $t('analytics.owner.title') }}</h2>
+        <p class="od-sub">
+          <template v-if="unit">{{ $t('analytics.owner.unitLine', { room: unit.roomNumber || unit.unitId, floor: unit.floor, project: unit.projectName }) }}</template>
+          <template v-else>{{ $t('analytics.owner.subtitle') }}</template>
+        </p>
+      </div>
+    </header>
+
     <HardwareLinkBanner :device-ids="deviceIds" />
-    <LivePanel :summary="liveSummary" :seconds="refreshSeconds" :now="nowTick" />
+    <LivePanel :summary="live" :seconds="refreshSeconds" />
 
-    <!-- Hero Stats -->
+    <!-- KPIs computed from the live relay states and the stored readings -->
     <div class="stats-grid">
-      <StatCard
-        :title="$t('analytics.owner.stats.myUnits')"
-        :value="dashboard.myUnitsCount"
-        icon="pi-home"
-        icon-bg-color="bg-purple-100"
-        icon-text-color="text-purple-600"
-      />
-      <StatCard
-        :title="$t('analytics.owner.stats.myDevices')"
-        :value="dashboard.totalDevices"
-        icon="pi-box"
-        icon-bg-color="bg-blue-100"
-        icon-text-color="text-blue-600"
-        :subtitle="`${onlineNow} ${$t('analytics.owner.stats.online')}`"
-      />
-      <StatCard
-        v-if="dashboard.energyThisMonth > 0"
-        :title="$t('analytics.owner.stats.energyThisMonth')"
-        :value="`${dashboard.energyThisMonth.toFixed(1)} kWh`"
-        icon="pi-bolt"
-        icon-bg-color="bg-yellow-100"
-        icon-text-color="text-yellow-600"
-      />
-      <StatCard
-        v-if="dashboard.temperatureAvg > 0"
-        :title="$t('analytics.owner.stats.temperatureAvg')"
-        :value="`${dashboard.temperatureAvg.toFixed(1)}°C`"
-        icon="pi-thermometer"
-        icon-bg-color="bg-orange-100"
-        icon-text-color="text-orange-600"
-      />
-      <StatCard
-        :title="$t('analytics.owner.stats.alerts')"
-        :value="alertsNow"
-        icon="pi-bell"
-        icon-bg-color="bg-red-100"
-        icon-text-color="text-red-600"
-      />
+      <div class="kpi">
+        <span class="kpi__icon kpi__icon--amber"><i class="pi pi-bolt" /></span>
+        <span class="kpi__label">{{ $t('analytics.owner.kpi.power') }}</span>
+        <strong class="kpi__value">{{ power == null ? '—' : power >= 100 ? `${Math.round(power)} W` : `${power.toFixed(1)} W` }}</strong>
+        <span class="kpi__hint">{{ $t('analytics.owner.kpi.powerHint') }}</span>
+      </div>
+      <div class="kpi">
+        <span class="kpi__icon kpi__icon--violet"><i class="pi pi-chart-bar" /></span>
+        <span class="kpi__label">{{ $t('analytics.owner.kpi.energy', { range: $t(`analytics.owner.range.${range}`) }) }}</span>
+        <strong class="kpi__value">{{ stats ? `${(stats.kwh * 1000).toFixed(1)} Wh` : '—' }}</strong>
+        <span class="kpi__hint">{{ stats ? `S/ ${stats.cost.toFixed(2)}` : $t('analytics.owner.kpi.noReadings') }}</span>
+      </div>
+      <div class="kpi">
+        <span class="kpi__icon kpi__icon--green"><i class="pi pi-wallet" /></span>
+        <span class="kpi__label">{{ $t('analytics.owner.kpi.monthly') }}</span>
+        <strong class="kpi__value">{{ stats?.monthlyCost != null ? `S/ ${stats.monthlyCost.toFixed(2)}` : '—' }}</strong>
+        <span class="kpi__hint">{{ stats?.monthlyKwh != null ? $t('analytics.owner.kpi.monthlyHint', { kwh: Math.round(stats.monthlyKwh) }) : $t('analytics.owner.kpi.noReadings') }}</span>
+      </div>
+      <div class="kpi" :class="{ 'kpi--warn': comfort && comfort !== 'ok' }">
+        <span class="kpi__icon kpi__icon--blue"><i class="pi pi-face-smile" /></span>
+        <span class="kpi__label">{{ $t('analytics.owner.kpi.comfort') }}</span>
+        <strong class="kpi__value">{{ comfort ? $t(`analytics.owner.comfort.${comfort}`) : '—' }}</strong>
+        <span class="kpi__hint">{{ $t('analytics.owner.kpi.comfortHint') }}</span>
+      </div>
+      <div class="kpi" :class="{ 'kpi--alert': alerts > 0 }">
+        <span class="kpi__icon kpi__icon--red"><i class="pi pi-bell" /></span>
+        <span class="kpi__label">{{ $t('analytics.owner.kpi.alerts') }}</span>
+        <strong class="kpi__value">{{ alerts ?? '—' }}</strong>
+        <span class="kpi__hint">{{ live.alarm ? $t('analytics.owner.kpi.alarmActive') : $t('analytics.owner.kpi.alertsHint') }}</span>
+      </div>
     </div>
-    
-    <!-- Charts Grid -->
+
+    <!-- Trends -->
+    <div class="od-toolbar">
+      <h3 class="od-section">{{ $t('analytics.owner.trends') }}</h3>
+      <pv-select-button v-model="range" :options="rangeOptions" option-label="label" option-value="value" :allow-empty="false" />
+    </div>
     <div class="charts-grid">
-      <div class="chart-container large">
-        <h3 class="chart-title">{{ $t('analytics.owner.charts.energyConsumption') }}</h3>
+      <section class="card">
+        <h4 class="card__title"><i class="pi pi-chart-line" /> {{ $t('analytics.owner.charts.climate') }}</h4>
+        <p class="card__sub">{{ $t('analytics.owner.charts.climateSub') }}</p>
+        <ul class="legend">
+          <li><span class="legend__dot" :style="{ background: TEMP }" />{{ $t('analytics.owner.live.tiles.temperature') }} <strong>{{ live.temperature == null ? '—' : `${live.temperature.toFixed(1)} °C` }}</strong></li>
+          <li v-if="(climateChart?.datasets.length ?? 0) > 1"><span class="legend__dot" :style="{ background: HUM }" />{{ $t('analytics.owner.live.tiles.humidity') }} <strong>{{ live.humidity == null ? '—' : `${Math.round(live.humidity)} %` }}</strong></li>
+        </ul>
         <div class="chart-wrapper">
-          <Line v-if="energyConsumptionChartData" :data="energyConsumptionChartData" :options="chartOptions" />
-          <p v-else class="no-data">{{ $t('analytics.owner.noData.energyConsumption') }}</p>
+          <Line v-if="climateChart" :data="climateChart" :options="climateOptions" />
+          <p v-else class="no-data">{{ historyLoaded ? $t('analytics.owner.noData.trend') : $t('devices.telemetry.loading') }}</p>
         </div>
-      </div>
-      
-      <div class="chart-container">
-        <h3 class="chart-title">{{ $t('analytics.owner.charts.temperatureComfort') }}</h3>
+      </section>
+      <section class="card">
+        <h4 class="card__title"><i class="pi pi-bolt" /> {{ $t('analytics.owner.charts.energy') }}</h4>
+        <p class="card__sub">{{ $t('analytics.owner.charts.energySub') }}</p>
+        <ul class="legend">
+          <li v-for="item in energySeries" :key="item.name"><span class="legend__dot" :style="{ background: item.color }" />{{ item.name }} <strong>{{ item.total >= 1 ? item.total.toFixed(1) : item.total.toFixed(2) }} Wh</strong></li>
+        </ul>
         <div class="chart-wrapper">
-          <Line v-if="temperatureComfortChartData" :data="temperatureComfortChartData" :options="chartOptions" />
-          <p v-else class="no-data">{{ $t('analytics.owner.noData.temperature') }}</p>
+          <Bar v-if="energyChart" :data="energyChart" :options="energyOptions" />
+          <p v-else class="no-data">{{ historyLoaded ? $t('analytics.owner.noData.trend') : $t('devices.telemetry.loading') }}</p>
         </div>
-      </div>
-      
-      <!-- No water sensor in the prototype: hide the card instead of showing an empty chart -->
-      <div v-if="waterUsageChartData" class="chart-container">
-        <h3 class="chart-title">{{ $t('analytics.owner.charts.waterUsage') }}</h3>
-        <div class="chart-wrapper">
-          <Bar v-if="waterUsageChartData" :data="waterUsageChartData" :options="chartOptions" />
-          <p v-else class="no-data">{{ $t('analytics.owner.noData.waterUsage') }}</p>
-        </div>
-      </div>
-    </div>
-    
-    <!-- Live Energy Chart -->
-    <div class="chart-container live-energy-section">
-      <h3 class="chart-title">Live Energy — Last {{ liveMinutes }} min</h3>
-      <p class="chart-subtitle">Auto-refreshes every {{ refreshSeconds }}s</p>
-      <div class="chart-wrapper">
-        <LiveEnergyChart :user-id="userId" role="owner" :minutes="liveMinutes" />
-      </div>
+      </section>
     </div>
 
-    <!-- Device Telemetry Section -->
-    <div class="section telemetry-section">
-      <h3 class="section-title">{{ $t('devices.telemetry.selectDevice') }}</h3>
-      <div class="telemetry-select-row">
-        <pv-select
-          v-if="deviceOptions.length"
-          v-model="selectedDevice"
-          :options="deviceOptions"
-          option-label="name"
-          option-value="id"
-          class="telemetry-select"
-          :placeholder="$t('devices.telemetry.selectDevice')"
-        />
-      </div>
-      <div class="telemetry-time-range">
-        <pv-select-button
-          v-model="timeRange"
-          :options="timeRangeOptions"
-          option-label="label"
-          option-value="value"
-        />
-      </div>
+    <div class="bottom-grid">
+      <!-- Activity: what the ESP32 did while this page was open -->
+      <section class="card">
+        <h4 class="card__title"><i class="pi pi-history" /> {{ $t('analytics.owner.feed.title') }}</h4>
+        <p class="card__sub">{{ $t('analytics.owner.feed.subtitle') }}</p>
+        <ol v-if="feed.length" class="feed">
+          <li v-for="item in feed" :key="item.id" class="feed__item" :class="`feed__item--${FEED_STYLE[item.key][1]}`">
+            <span class="feed__icon"><i class="pi" :class="FEED_STYLE[item.key][0]" /></span>
+            <span class="feed__text">{{ $t(`analytics.owner.feed.events.${item.key}`, { percent: item.percent }) }}</span>
+            <time class="feed__time">{{ timeFmt.format(item.at) }}</time>
+          </li>
+        </ol>
+        <p v-else class="no-data no-data--block">{{ $t('analytics.owner.feed.empty') }}</p>
+      </section>
 
-      <div v-if="analyticsStore.selectedDeviceId" class="telemetry-content">
-        <!-- Energy Chart -->
-        <div class="telemetry-chart-container">
-          <h4 class="telemetry-chart-title">{{ $t('devices.telemetry.energyChart') }}</h4>
-          <div class="chart-wrapper">
-            <Line v-if="energyChartData" :data="energyChartData" :options="telemetryChartOptions" />
-            <p v-else-if="analyticsStore.telemetryLoading" class="no-data">{{ $t('devices.telemetry.loading') }}</p>
-            <p v-else class="no-data">{{ $t('devices.telemetry.noData') }}</p>
-          </div>
-        </div>
-
-        <!-- Status Card -->
-        <div class="telemetry-status-card">
-          <h4 class="telemetry-chart-title">{{ $t('devices.telemetry.status') }}</h4>
-          <div v-if="analyticsStore.deviceStatus" class="status-details">
-            <div class="status-field">
-              <span class="status-label">{{ $t('devices.telemetry.status') }}</span>
-              <pv-tag
-                :value="getStatusLabel(isConnected(analyticsStore.selectedDeviceId) ? analyticsStore.deviceStatus.status : 'offline')"
-                :severity="getStatusSeverity(isConnected(analyticsStore.selectedDeviceId) ? analyticsStore.deviceStatus.status : 'offline')"
-              />
-            </div>
-            <div class="status-field">
-              <span class="status-label">{{ $t('devices.telemetry.lastSeen') }}</span>
-              <span class="status-value">{{ formatLastSeen(analyticsStore.deviceStatus.lastSeen) }}</span>
-            </div>
-            <!-- Device-specific parameters from shadow (desired state) -->
-            <template v-if="analyticsStore.deviceStatus.desired && Object.keys(analyticsStore.deviceStatus.desired).length">
-              <div
-                v-for="(val, key) in analyticsStore.deviceStatus.desired"
-                :key="key"
-                class="status-field"
-              >
-                <span class="status-label">{{ key }}</span>
-                <span class="status-value">{{ formatDesiredValue(val) }}</span>
-              </div>
-            </template>
-            <!-- Fallback: ambient sensor readings when no desired state exists -->
-            <template v-else>
-              <div class="status-field">
-                <span class="status-label">{{ $t('devices.telemetry.temperature') }}</span>
-                <span class="status-value">{{ analyticsStore.deviceStatus.temperatureC != null ? `${analyticsStore.deviceStatus.temperatureC.toFixed(1)} °C` : '—' }}</span>
-              </div>
-              <div class="status-field">
-                <span class="status-label">{{ $t('devices.telemetry.voltage') }}</span>
-                <span class="status-value">{{ analyticsStore.deviceStatus.voltageV != null ? `${analyticsStore.deviceStatus.voltageV.toFixed(1)} V` : '—' }}</span>
-              </div>
-            </template>
-            <!-- Voltage always shown -->
-            <div v-if="analyticsStore.deviceStatus.desired && Object.keys(analyticsStore.deviceStatus.desired).length" class="status-field">
-              <span class="status-label">{{ $t('devices.telemetry.voltage') }}</span>
-              <span class="status-value">{{ analyticsStore.deviceStatus.voltageV != null ? `${analyticsStore.deviceStatus.voltageV.toFixed(1)} V` : '—' }}</span>
-            </div>
-            <NodeReadings :node="isConnected(analyticsStore.selectedDeviceId) ? analyticsStore.deviceStatus.node : null" />
-          </div>
-          <div v-else-if="analyticsStore.telemetryLoading" class="no-data">
-            {{ $t('devices.telemetry.loading') }}
-          </div>
-          <div v-else class="no-data">
-            {{ $t('devices.telemetry.noData') }}
-          </div>
-        </div>
-      </div>
-      <div v-else class="telemetry-empty">
-        <p class="no-data">{{ $t('devices.telemetry.noData') }}</p>
-      </div>
-    </div>
-
-    <!-- Device Health Status -->
-    <div class="section">
-      <h3 class="section-title">{{ $t('analytics.owner.sections.deviceHealth') }}</h3>
-      <div class="device-health-grid">
-        <div 
-          v-for="device in dashboard.deviceHealthStatus" 
-          :key="device.deviceId"
-          class="device-health-card"
-        >
-          <div class="device-health-header">
-            <div class="device-info">
-              <i class="pi pi-box device-health-icon"></i>
-              <span class="device-name">{{ device.deviceName }}</span>
-            </div>
-            <span
-              class="device-status"
-              :class="isConnected(device.deviceId) ? 'status-online' : 'status-offline'"
-            >
-              {{ isConnected(device.deviceId) ? $t('analytics.owner.device.online') : $t('analytics.owner.device.offline') }}
+      <!-- Devices -->
+      <section class="card">
+        <h4 class="card__title"><i class="pi pi-sitemap" /> {{ $t('analytics.owner.devicesTitle') }}</h4>
+        <p class="card__sub">{{ $t('analytics.owner.devicesSub') }}</p>
+        <ul class="devices">
+          <li v-for="d in devices" :key="d.deviceId" class="dev">
+            <span class="dev__icon" :style="{ color: TYPE_COLOR[d.type] }"><i class="pi" :class="TYPE_ICON[d.type] ?? 'pi-box'" /></span>
+            <span class="dev__body">
+              <strong class="dev__name">{{ shortName(d.deviceName) }}</strong>
+              <span class="dev__meta">#{{ d.deviceId }} · {{ seenLabel(d.deviceId) }}</span>
             </span>
-          </div>
-          <div class="device-health-body">
-            <p class="device-type">{{ device.type || device.deviceName || '—' }}</p>
-          </div>
-        </div>
-      </div>
-      <p v-if="!dashboard.deviceHealthStatus?.length" class="no-data">{{ $t('analytics.owner.noData.deviceHealth') }}</p>
-    </div>
-    
-    <!-- My Units Overview -->
-    <div class="section">
-      <h3 class="section-title">{{ $t('analytics.owner.sections.myUnitsOverview') }}</h3>
-      <div class="units-grid">
-        <UnitCard
-          v-for="unit in dashboard.myUnitsDetails"
-          :key="unit.unitId"
-          :unit="unit"
-        />
-      </div>
-      <p v-if="!dashboard.myUnitsDetails?.length" class="no-data">{{ $t('analytics.owner.noData.units') }}</p>
+            <span class="dev__status" :class="isDeviceUp(link.readings[d.deviceId]) ? 'dev__status--on' : 'dev__status--off'">
+              {{ isDeviceUp(link.readings[d.deviceId]) ? $t('analytics.owner.device.online') : $t('analytics.owner.device.offline') }}
+            </span>
+          </li>
+        </ul>
+        <p v-if="!devices.length" class="no-data no-data--block">{{ $t('analytics.owner.noData.deviceHealth') }}</p>
+      </section>
     </div>
   </div>
 </template>
 
 <style scoped>
-.owner-dashboard {
-  padding: 1.5rem;
-  max-width: 100%;
-}
+.owner-dashboard { padding: 1.5rem; max-width: 100%; }
+.od-head { margin-bottom: 1.25rem; }
+.od-title { margin: 0 0 0.25rem; font-size: 1.75rem; font-weight: 600; color: #111827; }
+.od-sub { margin: 0; color: #6b7280; }
 
-.dashboard-header {
-  margin-bottom: 2rem;
-}
+.stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 0.875rem; margin-bottom: 1.75rem; }
+.kpi { display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto auto; column-gap: 0.75rem; align-items: center; padding: 1rem; background: #fff; border: 1px solid #e5e7eb; border-radius: 1rem; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05); }
+.kpi__icon { grid-row: 1 / span 3; display: grid; place-items: center; width: 2.75rem; height: 2.75rem; border-radius: 0.75rem; background: #f3f4f6; color: #6b7280; font-size: 1.125rem; }
+.kpi__label { font-size: 0.75rem; font-weight: 500; color: #6b7280; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.kpi__value { font-size: 1.375rem; font-weight: 600; color: #111827; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.kpi__hint { font-size: 0.75rem; color: #9ca3af; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.kpi__icon--amber { background: #fef3c7; color: #d97706; }
+.kpi__icon--violet { background: #ede9fe; color: #7c3aed; }
+.kpi__icon--green { background: #d1fae5; color: #059669; }
+.kpi__icon--blue { background: #dbeafe; color: #2563eb; }
+.kpi__icon--red { background: #fee2e2; color: #dc2626; }
+.kpi--warn { border-color: #fcd34d; }
+.kpi--warn .kpi__icon { background: #fffbeb; color: #b45309; }
+.kpi--alert .kpi__icon { background: #fee2e2; color: #b91c1c; }
+.kpi--alert { border-color: #fca5a5; background: #fef2f2; }
+.kpi--alert .kpi__value { color: #b91c1c; }
 
-.dashboard-title {
-  font-size: 2rem;
-  font-weight: 800;
-  color: #111827;
-  margin-bottom: 0.5rem;
-}
+.od-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.875rem; }
+.od-section { margin: 0; font-size: 1.125rem; font-weight: 600; color: #111827; }
 
-.dashboard-subtitle {
-  font-size: 1rem;
-  color: #6B7280;
-}
+.charts-grid, .bottom-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 1.25rem; margin-bottom: 1.25rem; }
+.card { padding: 1.25rem; background: #fff; border: 1px solid #e5e7eb; border-radius: 1rem; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05); min-width: 0; }
+.card__title { display: flex; align-items: center; gap: 0.5rem; margin: 0; font-size: 1rem; font-weight: 600; color: #111827; }
+.card__title .pi { color: #6b7280; }
+.card__sub { margin: 0.125rem 0 1rem; font-size: 0.78rem; color: #6b7280; }
+.chart-wrapper { position: relative; height: 280px; }
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; list-style: none; margin: -0.25rem 0 1rem; padding: 0; font-size: 0.8rem; color: #6b7280; }
+.legend li { display: inline-flex; align-items: center; gap: 0.4rem; }
+.legend strong { color: #111827; font-weight: 600; font-variant-numeric: tabular-nums; }
+.legend__dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; }
 
-.stats-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-  gap: 1.25rem;
-  margin-bottom: 2rem;
-}
+.no-data { color: #9ca3af; font-size: 0.85rem; text-align: center; }
+.chart-wrapper .no-data { position: absolute; inset: 50% 0 auto; transform: translateY(-50%); margin: 0; }
+.no-data--block { padding: 2rem 0; margin: 0; }
 
-.charts-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 1.5rem;
-  margin-bottom: 2rem;
-}
+.feed { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow-y: auto; }
+.feed__item { --fg: #6b7280; --bg: #f3f4f6; display: flex; align-items: center; gap: 0.75rem; padding: 0.55rem 0; border-bottom: 1px solid #f3f4f6; }
+.feed__item:last-child { border-bottom: none; }
+.feed__icon { flex: none; display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 0.6rem; background: var(--bg); color: var(--fg); }
+.feed__text { flex: 1; font-size: 0.875rem; font-weight: 600; color: #111827; }
+.feed__time { font-size: 0.75rem; color: #9ca3af; font-variant-numeric: tabular-nums; }
+.feed__item--ok { --fg: #047857; --bg: #ecfdf5; }
+.feed__item--alert { --fg: #b91c1c; --bg: #fef2f2; }
+.feed__item--violet { --fg: #6d28d9; --bg: #f5f3ff; }
+.feed__item--amber { --fg: #b45309; --bg: #fffbeb; }
+.feed__item--info { --fg: #1d4ed8; --bg: #eff6ff; }
+.feed__item--teal { --fg: #0f766e; --bg: #f0fdfa; }
 
-.chart-container {
-  background: white;
-  border-radius: 0.75rem;
-  padding: 1.5rem;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
-}
-
-.chart-container.large {
-  grid-column: 1 / -1;
-}
-
-.chart-title {
-  font-size: 1.125rem;
-  font-weight: 700;
-  color: #111827;
-  margin-bottom: 0.25rem;
-}
-
-.chart-subtitle {
-  font-size: 0.75rem;
-  color: #6B7280;
-  margin-bottom: 1rem;
-}
-
-.live-energy-section {
-  margin-bottom: 1.5rem;
-}
-
-.chart-wrapper {
-  height: 300px;
-  position: relative;
-}
-
-.section {
-  background: white;
-  border-radius: 0.75rem;
-  padding: 1.5rem;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
-  margin-bottom: 1.5rem;
-}
-
-.section-title {
-  font-size: 1.25rem;
-  font-weight: 700;
-  color: #111827;
-  margin-bottom: 1.5rem;
-}
-
-.device-health-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 1rem;
-}
-
-.device-health-card {
-  background: #F9FAFB;
-  border-radius: 0.75rem;
-  padding: 1.25rem;
-  border: 2px solid #F3F4F6;
-  transition: all 0.2s;
-}
-
-.device-health-card:hover {
-  border-color: #8B5CF6;
-  box-shadow: 0 4px 12px rgba(139, 92, 246, 0.15);
-}
-
-.device-health-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 1rem;
-}
-
-.device-info {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.device-health-icon {
-  color: #7C3AED;
-}
-
-.device-name {
-  font-size: 0.875rem;
-  font-weight: 700;
-  color: #111827;
-}
-
-.device-status {
-  padding: 0.25rem 0.75rem;
-  border-radius: 9999px;
-  font-size: 0.75rem;
-  font-weight: 600;
-}
-
-.status-online {
-  background: #D1FAE5;
-  color: #065F46;
-}
-
-.status-offline {
-  background: #FEE2E2;
-  color: #991B1B;
-}
-
-.device-health-body {
-  margin-top: 0.75rem;
-}
-
-.progress-bar-container {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  margin-bottom: 0.5rem;
-}
-
-.progress-bar-bg {
-  flex: 1;
-  height: 0.75rem;
-  background: #E5E7EB;
-  border-radius: 9999px;
-  overflow: hidden;
-}
-
-.progress-bar-fill {
-  height: 100%;
-  border-radius: 9999px;
-  transition: width 0.3s ease;
-}
-
-.progress-label {
-  font-size: 0.875rem;
-  font-weight: 700;
-  color: #111827;
-  min-width: 3rem;
-  text-align: right;
-}
-
-.device-type {
-  font-size: 0.75rem;
-  color: #6B7280;
-  margin-top: 0.5rem;
-}
-
-.units-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 1.25rem;
-}
-
-.no-data {
-  text-align: center;
-  color: #9CA3AF;
-  padding: 1rem;
-  font-size: 0.8125rem;
-}
-
-/* Chart wrappers have fixed height; shrink the no-data placeholder so it doesn't
-   dominate the space when telemetry is intentionally empty (ADR-6). */
-.chart-wrapper .no-data {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  padding: 0;
-  margin: 0;
-  white-space: nowrap;
-}
-
-/* Telemetry Section */
-.telemetry-section .telemetry-select-row {
-  margin-bottom: 1.5rem;
-}
-
-.telemetry-select {
-  min-width: 280px;
-  max-width: 400px;
-}
-
-.telemetry-select .p-select-label,
-.telemetry-select .p-select-value {
-  color: #111827 !important;
-}
-
-.telemetry-time-range {
-  margin-bottom: 1rem;
-}
-
-.telemetry-select .p-select-option {
-  color: #111827 !important;
-}
-
-.telemetry-content {
-  display: grid;
-  grid-template-columns: 1fr 320px;
-  gap: 1.5rem;
-}
-
-.telemetry-chart-container {
-  background: #F9FAFB;
-  border-radius: 0.75rem;
-  padding: 1.25rem;
-  border: 2px solid #F3F4F6;
-}
-
-.telemetry-chart-title {
-  font-size: 0.875rem;
-  font-weight: 700;
-  color: #111827;
-  margin-bottom: 1rem;
-}
-
-.telemetry-status-card {
-  background: #F9FAFB;
-  border-radius: 0.75rem;
-  padding: 1.25rem;
-  border: 2px solid #F3F4F6;
-}
-
-.status-details {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-}
-
-.status-field {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 0.5rem 0;
-  border-bottom: 1px solid #F3F4F6;
-}
-
-.status-field:last-child {
-  border-bottom: none;
-}
-
-.status-label {
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: #6B7280;
-}
-
-.status-value {
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: #111827;
-}
-
-.telemetry-empty {
-  padding: 1rem 0;
-}
+.devices { list-style: none; margin: 0; padding: 0; }
+.dev { display: flex; align-items: center; gap: 0.75rem; padding: 0.65rem 0; border-bottom: 1px solid #f3f4f6; }
+.dev:last-child { border-bottom: none; }
+.dev__icon { flex: none; display: grid; place-items: center; width: 2.25rem; height: 2.25rem; border-radius: 0.65rem; background: #f9fafb; font-size: 1.05rem; }
+.dev__body { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.dev__name { font-size: 0.875rem; color: #111827; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev__meta { font-size: 0.75rem; color: #9ca3af; }
+.dev__status { padding: 0.2rem 0.65rem; border-radius: 999px; font-size: 0.72rem; font-weight: 700; }
+.dev__status--on { background: #d1fae5; color: #065f46; }
+.dev__status--off { background: #fee2e2; color: #991b1b; }
 
 @media (max-width: 1024px) {
-  .telemetry-content {
-    grid-template-columns: 1fr;
-  }
+  .charts-grid, .bottom-grid { grid-template-columns: 1fr; }
 }
-
-@media (max-width: 768px) {
-  .owner-dashboard {
-    padding: 1rem;
-  }
-  
-  .charts-grid {
-    grid-template-columns: 1fr;
-  }
-  
-  .chart-container.large {
-    grid-column: 1;
-  }
-  
-  .device-health-grid,
-  .units-grid {
-    grid-template-columns: 1fr;
-  }
-  
-  .telemetry-select {
-    min-width: 100%;
-  }
+@media (max-width: 640px) {
+  .owner-dashboard { padding: 1rem; }
 }
 </style>
